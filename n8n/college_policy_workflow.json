@@ -1,0 +1,378 @@
+{
+  "name": "College Policy Assistant Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "college-policy-enquiry",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0001-4000-8000-000000000001",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        300
+      ],
+      "webhookId": "college-policy-enquiry"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8000/run-enquiry",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ enquiry: $json.body.enquiry || $json.enquiry, student_id: $json.body.student_id || $json.student_id || null, domain: $json.body.domain || $json.domain || null, student_email: $json.body.student_email || $json.student_email || 'student.test@college.edu' }) }}",
+        "options": {
+          "timeout": 90000
+        }
+      },
+      "id": "a1b2c3d4-0002-4000-8000-000000000002",
+      "name": "Call Policy Assistant API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-staff-approval",
+              "leftValue": "={{ $json.requires_staff_approval }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0003-4000-8000-000000000003",
+      "name": "Requires Staff Approval?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "policy-assistant@college.edu",
+        "toEmail": "dean.office@college.edu",
+        "subject": "=[STAFF APPROVAL NEEDED] [{{ $json.tracking_token }}] {{ $json.domain }} Policy Enquiry",
+        "emailFormat": "text",
+        "text": "=A student policy enquiry requires staff approval before sending.\n\nTracking Token: [{{ $json.tracking_token }}]\nDomain: {{ $json.domain }}\nEscalation Reasons: {{ JSON.stringify($json.escalation_reasons) }}\nConflicts: {{ JSON.stringify($json.conflicts) }}\nMissing Evidence: {{ JSON.stringify($json.missing_evidence) }}\n\nDraft Answer:\n{{ $json.answer }}\n\nApprove or override by POSTing JSON { \"approved\": true, \"approved_answer\": \"...\", \"reviewer\": \"Dean Office\" } to:\n{{ $execution.resumeUrl }}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0004-4000-8000-000000000004",
+      "name": "Notify Staff for Approval",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        920,
+        160
+      ],
+      "credentials": {
+        "smtp": {
+          "id": "REPLACE_WITH_SMTP_CREDENTIAL_ID",
+          "name": "Test SMTP (Mailpit/MailHog)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "httpMethod": "POST",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0005-4000-8000-000000000005",
+      "name": "Wait for Staff Approval Webhook",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1160,
+        160
+      ],
+      "webhookId": "staff-approval-resume"
+    },
+    {
+      "parameters": {
+        "jsCode": "const policyRes = $('Call Policy Assistant API').first().json;\nconst staffPayload = $input.first().json.body || $input.first().json;\nconst webhookInput = $('Webhook Trigger').first().json;\nconst reqBody = webhookInput.body || webhookInput;\n\nconst finalAnswer = staffPayload.approved_answer || policyRes.answer;\nconst reviewer = staffPayload.reviewer || 'Academic Staff';\n\nreturn [{\n  json: {\n    ...policyRes,\n    answer: finalAnswer,\n    approved_by: reviewer,\n    staff_approved: staffPayload.approved !== false,\n    student_email: reqBody.student_email || 'student.test@college.edu'\n  }\n}];"
+      },
+      "id": "a1b2c3d4-0006-4000-8000-000000000006",
+      "name": "Merge Staff Approval",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1400,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst webhookInput = $('Webhook Trigger').first().json;\nconst reqBody = webhookInput.body || webhookInput;\nconst token = item.tracking_token || ('ENQ-' + (item.enquiry_id || '00000000'));\nconst recipient = item.student_email || reqBody.student_email || 'student.test@college.edu';\n\nreturn [{\n  json: {\n    ...item,\n    tracking_token: token,\n    token_tag: `[${token}]`,\n    recipient_email: recipient,\n    email_subject: `College Policy Response [${token}] - ${item.domain || 'general'}`,\n    email_body: `Tracking Reference: [${token}]\\nDomain: ${item.domain}\\nRouting Status: ${item.routing_status}\\n\\n${item.answer}\\n\\n-- College Policy Assistant`\n  }\n}];"
+      },
+      "id": "a1b2c3d4-0007-4000-8000-000000000007",
+      "name": "Prepare Approved Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1640,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "fromEmail": "policy-assistant@college.edu",
+        "toEmail": "={{ $json.recipient_email }}",
+        "subject": "={{ $json.email_subject }}",
+        "emailFormat": "text",
+        "text": "={{ $json.email_body }}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0008-4000-8000-000000000008",
+      "name": "Send Approved Response to Test Inbox",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1880,
+        300
+      ],
+      "credentials": {
+        "smtp": {
+          "id": "REPLACE_WITH_SMTP_CREDENTIAL_ID",
+          "name": "Test SMTP (Mailpit/MailHog)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 5,
+        "unit": "seconds"
+      },
+      "id": "a1b2c3d4-0009-4000-8000-000000000009",
+      "name": "Wait Before Receipt Check",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2120,
+        300
+      ],
+      "webhookId": "wait-before-inbox-verify"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8025/api/v1/search",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "={{ $('Prepare Approved Response').first().json.token_tag }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "a1b2c3d4-0010-4000-8000-000000000010",
+      "name": "Search Test Inbox (IMAP / Mailpit API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2360,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const prepared = $('Prepare Approved Response').first().json;\nconst searchRes = $input.first().json;\nconst tokenTag = prepared.token_tag;\n\n// Support Mailpit (.messages), MailHog (.items), or generic IMAP-bridge arrays\nconst messages = searchRes.messages || searchRes.items || (Array.isArray(searchRes) ? searchRes : []);\n\nconst matched = messages.some((msg) => {\n  const serialized = JSON.stringify(msg);\n  return serialized.includes(tokenTag);\n});\n\nreturn [{\n  json: {\n    tracking_token: prepared.tracking_token,\n    token_tag: tokenTag,\n    receipt_verified: Boolean(matched),\n    matched_message_count: messages.length,\n    requires_staff_approval: Boolean(prepared.requires_staff_approval),\n    conflicts: prepared.conflicts || [],\n    domain: prepared.domain || 'general',\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "a1b2c3d4-0011-4000-8000-000000000011",
+      "name": "Verify Receipt from Inbox Search",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2600,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8000/audit-log",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ tracking_token: $json.tracking_token, receipt_verified: $json.receipt_verified, requires_staff_approval: $json.requires_staff_approval, conflicts: $json.conflicts, domain: $json.domain, timestamp: $json.timestamp }) }}",
+        "options": {}
+      },
+      "id": "a1b2c3d4-0012-4000-8000-000000000012",
+      "name": "Log Final Outcome",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2840,
+        300
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Call Policy Assistant API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Policy Assistant API": {
+      "main": [
+        [
+          {
+            "node": "Requires Staff Approval?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Requires Staff Approval?": {
+      "main": [
+        [
+          {
+            "node": "Notify Staff for Approval",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Approved Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify Staff for Approval": {
+      "main": [
+        [
+          {
+            "node": "Wait for Staff Approval Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for Staff Approval Webhook": {
+      "main": [
+        [
+          {
+            "node": "Merge Staff Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Staff Approval": {
+      "main": [
+        [
+          {
+            "node": "Prepare Approved Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Approved Response": {
+      "main": [
+        [
+          {
+            "node": "Send Approved Response to Test Inbox",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Approved Response to Test Inbox": {
+      "main": [
+        [
+          {
+            "node": "Wait Before Receipt Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait Before Receipt Check": {
+      "main": [
+        [
+          {
+            "node": "Search Test Inbox (IMAP / Mailpit API)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Test Inbox (IMAP / Mailpit API)": {
+      "main": [
+        [
+          {
+            "node": "Verify Receipt from Inbox Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Receipt from Inbox Search": {
+      "main": [
+        [
+          {
+            "node": "Log Final Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "10000000-0000-4000-8000-000000000001",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
