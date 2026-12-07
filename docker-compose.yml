@@ -1,0 +1,90 @@
+services:
+  a2a-specialist:
+    build: .
+    container_name: college-a2a-specialist
+    command: uvicorn a2a_specialist_server:app --host 0.0.0.0 --port 9999
+    ports:
+      - "9999:9999"
+    env_file:
+      - .env
+    environment:
+      - A2A_HOST=0.0.0.0
+      - A2A_PORT=9999
+      - A2A_SPECIALIST_URL=http://a2a-specialist:9999
+      - A2A_SERVER_URL=http://a2a-specialist:9999
+      - CHROMA_PERSIST_DIR=/app/college_chroma
+    volumes:
+      - ./college_chroma:/app/college_chroma
+    networks:
+      - policy-net
+
+  api:
+    build: .
+    container_name: college-policy-api
+    command: uvicorn api_server:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - API_HOST=0.0.0.0
+      - API_PORT=8000
+      - A2A_SPECIALIST_URL=http://a2a-specialist:9999
+      - A2A_SERVER_URL=http://a2a-specialist:9999
+      - CHROMA_PERSIST_DIR=/app/college_chroma
+    volumes:
+      - ./college_chroma:/app/college_chroma
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - a2a-specialist
+    networks:
+      - policy-net
+
+  ui:
+    build: .
+    container_name: college-policy-ui
+    command: python app_ui.py
+    ports:
+      - "7860:7860"
+    env_file:
+      - .env
+    environment:
+      - GRADIO_HOST=0.0.0.0
+      - GRADIO_PORT=7860
+      - API_SERVER_URL=http://api:8000
+      - A2A_SPECIALIST_URL=http://a2a-specialist:9999
+      - A2A_SERVER_URL=http://a2a-specialist:9999
+      - CHROMA_PERSIST_DIR=/app/college_chroma
+    volumes:
+      - ./college_chroma:/app/college_chroma
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - api
+      - a2a-specialist
+    networks:
+      - policy-net
+
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: college-policy-n8n
+    ports:
+      - "5678:5678"
+    environment:
+      - N8N_SSRF_PROTECTION_ENABLED=true
+      - N8N_SSRF_ALLOWED_IP_RANGES=172.16.0.0/12,10.0.0.0/8,192.168.0.0/16
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n:/files/n8n
+    depends_on:
+      - api
+    networks:
+      - policy-net
+
+networks:
+  policy-net:
+    driver: bridge
+
+volumes:
+  n8n_data:

@@ -20,11 +20,57 @@
     },
     {
       "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-already-processed",
+              "leftValue": "={{ Boolean(($json.body && $json.body.tracking_token && $json.body.answer) || ($json.tracking_token && $json.answer)) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a1b2c3d4-0013-4000-8000-000000000013",
+      "name": "Already Processed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $input.first().json;\nreturn [{ json: payload.body || payload }];"
+      },
+      "id": "a1b2c3d4-0014-4000-8000-000000000014",
+      "name": "Extract Pushed Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        160
+      ]
+    },
+    {
+      "parameters": {
         "method": "POST",
-        "url": "http://127.0.0.1:8000/run-enquiry",
+        "url": "http://api:8000/run-enquiry",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ enquiry: $json.body.enquiry || $json.enquiry, student_id: $json.body.student_id || $json.student_id || null, domain: $json.body.domain || $json.domain || null, student_email: $json.body.student_email || $json.student_email || 'student.test@college.edu' }) }}",
+        "jsonBody": "={{ JSON.stringify({ enquiry: ($json.body && $json.body.enquiry) || $json.enquiry, student_id: ($json.body && $json.body.student_id) || $json.student_id || null, domain: ($json.body && $json.body.domain) || $json.domain || null, student_email: ($json.body && $json.body.student_email) || $json.student_email || 'student.test@college.edu' }) }}",
         "options": {
           "timeout": 90000
         }
@@ -74,7 +120,7 @@
     {
       "parameters": {
         "fromEmail": "policy-assistant@college.edu",
-        "toEmail": "dean.office@college.edu",
+        "toEmail": "={{ $json.staff_reviewer_email || 'anandaswaroopa16@gmail.com' }}",
         "subject": "=[STAFF APPROVAL NEEDED] [{{ $json.tracking_token }}] {{ $json.domain }} Policy Enquiry",
         "emailFormat": "text",
         "text": "=A student policy enquiry requires staff approval before sending.\n\nTracking Token: [{{ $json.tracking_token }}]\nDomain: {{ $json.domain }}\nEscalation Reasons: {{ JSON.stringify($json.escalation_reasons) }}\nConflicts: {{ JSON.stringify($json.conflicts) }}\nMissing Evidence: {{ JSON.stringify($json.missing_evidence) }}\n\nDraft Answer:\n{{ $json.answer }}\n\nApprove or override by POSTing JSON { \"approved\": true, \"approved_answer\": \"...\", \"reviewer\": \"Dean Office\" } to:\n{{ $execution.resumeUrl }}",
@@ -114,7 +160,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const policyRes = $('Call Policy Assistant API').first().json;\nconst staffPayload = $input.first().json.body || $input.first().json;\nconst webhookInput = $('Webhook Trigger').first().json;\nconst reqBody = webhookInput.body || webhookInput;\n\nconst finalAnswer = staffPayload.approved_answer || policyRes.answer;\nconst reviewer = staffPayload.reviewer || 'Academic Staff';\n\nreturn [{\n  json: {\n    ...policyRes,\n    answer: finalAnswer,\n    approved_by: reviewer,\n    staff_approved: staffPayload.approved !== false,\n    student_email: reqBody.student_email || 'student.test@college.edu'\n  }\n}];"
+        "jsCode": "const webhookInput = $('Webhook Trigger').first().json;\nconst reqBody = webhookInput.body || webhookInput;\nconst policyRes = (reqBody.tracking_token && reqBody.answer) ? reqBody : $('Call Policy Assistant API').first().json;\nconst staffPayload = $input.first().json.body || $input.first().json;\n\nconst finalAnswer = staffPayload.approved_answer || policyRes.answer;\nconst reviewer = staffPayload.reviewer || 'Academic Staff';\n\nreturn [{\n  json: {\n    ...policyRes,\n    answer: finalAnswer,\n    approved_by: reviewer,\n    staff_approved: staffPayload.approved !== false,\n    student_email: policyRes.student_email || reqBody.student_email || 'swaroopa.aids24@gmail.com'\n  }\n}];"
       },
       "id": "a1b2c3d4-0006-4000-8000-000000000006",
       "name": "Merge Staff Approval",
@@ -127,7 +173,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const item = $input.first().json;\nconst webhookInput = $('Webhook Trigger').first().json;\nconst reqBody = webhookInput.body || webhookInput;\nconst token = item.tracking_token || ('ENQ-' + (item.enquiry_id || '00000000'));\nconst recipient = item.student_email || reqBody.student_email || 'student.test@college.edu';\n\nreturn [{\n  json: {\n    ...item,\n    tracking_token: token,\n    token_tag: `[${token}]`,\n    recipient_email: recipient,\n    email_subject: `College Policy Response [${token}] - ${item.domain || 'general'}`,\n    email_body: `Tracking Reference: [${token}]\\nDomain: ${item.domain}\\nRouting Status: ${item.routing_status}\\n\\n${item.answer}\\n\\n-- College Policy Assistant`\n  }\n}];"
+        "jsCode": "const item = $input.first().json;\nconst webhookInput = $('Webhook Trigger').first().json;\nconst reqBody = webhookInput.body || webhookInput;\nconst token = item.tracking_token || ('ENQ-' + (item.enquiry_id || '00000000'));\nconst recipient = item.student_email || reqBody.student_email || 'swaroopa.aids24@gmail.com';\n\nreturn [{\n  json: {\n    ...item,\n    tracking_token: token,\n    token_tag: `[${token}]`,\n    recipient_email: recipient,\n    email_subject: `College Policy Response [${token}] - ${item.domain || 'general'}`,\n    email_body: `Tracking Reference: [${token}]\\nDomain: ${item.domain}\\nRouting Status: ${item.routing_status}\\n\\n${item.answer}\\n\\n-- College Policy Assistant`\n  }\n}];"
       },
       "id": "a1b2c3d4-0007-4000-8000-000000000007",
       "name": "Prepare Approved Response",
@@ -219,7 +265,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://127.0.0.1:8000/audit-log",
+        "url": "http://api:8000/audit-log",
         "sendBody": true,
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ tracking_token: $json.tracking_token, receipt_verified: $json.receipt_verified, requires_staff_approval: $json.requires_staff_approval, conflicts: $json.conflicts, domain: $json.domain, timestamp: $json.timestamp }) }}",
@@ -241,7 +287,36 @@
       "main": [
         [
           {
+            "node": "Already Processed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already Processed?": {
+      "main": [
+        [
+          {
+            "node": "Extract Pushed Payload",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
             "node": "Call Policy Assistant API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Pushed Payload": {
+      "main": [
+        [
+          {
+            "node": "Requires Staff Approval?",
             "type": "main",
             "index": 0
           }

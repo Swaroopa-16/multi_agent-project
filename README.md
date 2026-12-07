@@ -95,9 +95,37 @@ npx n8n start
 4. If using an IMAP-to-HTTP search bridge or MailHog instead of Mailpit, update the URL in **Search Test Inbox (IMAP / Mailpit API)** accordingly.
 5. Activate the workflow.
 
+> **Outbound n8n Forwarding (`N8N_WEBHOOK_URL`):** Set `N8N_WEBHOOK_URL` and `N8N_AUTO_FORWARD=true` in `.env` so `POST /run-enquiry` and the Gradio UI automatically forward completed policy results to your n8n / n8n Cloud webhook. [n8n/college_policy_workflow.json](n8n/college_policy_workflow.json) checks `Already Processed?` and skips calling `api:8000` when a pre-processed result is pushed directly.
+
 ---
 
-## 5. Run a Test Enquiry
+## 5. Run with Docker Compose (Recommended)
+
+Run the A2A specialist (`9999`), FastAPI server (`8000`), Gradio UI (`7860`), and n8n (`5678`) together on the shared `policy-net` bridge network with shared ChromaDB persistence (`./college_chroma:/app/college_chroma`) and n8n SSRF private-IP allowance enabled:
+
+```powershell
+# 1. Ensure .env exists (copy from .env.example if needed)
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+
+# 2. Build and start all 4 containers
+docker compose up -d --build
+
+# 3. Seed sample college policy documents into the shared ChromaDB volume
+docker compose exec api python seed_policies.py
+
+# 4. Validate or inspect container logs
+docker compose ps
+```
+
+- **Gradio UI:** `http://127.0.0.1:7860`
+- **FastAPI Policy API:** `http://127.0.0.1:8000` (`/health`, `/docs`)
+- **A2A Specialist Server:** `http://127.0.0.1:9999/.well-known/agent.json`
+- **n8n Editor:** `http://127.0.0.1:5678` (the `./n8n` folder is mounted inside the container at `/files/n8n`, and [n8n/college_policy_workflow.json](n8n/college_policy_workflow.json) targets `http://api:8000/run-enquiry`)
+- **Host Ollama:** The `api` and `ui` containers include `extra_hosts: ["host.docker.internal:host-gateway"]` and automatically map `localhost` / `127.0.0.1` Ollama URLs in `.env` to `host.docker.internal` inside Docker.
+
+---
+
+## 6. Run a Test Enquiry
 
 ### Direct FastAPI Test (PowerShell)
 
@@ -127,3 +155,4 @@ curl -X POST http://127.0.0.1:5678/webhook/college-policy-enquiry \
 ```
 
 When `requires_staff_approval` is `true`, n8n sends an approval email containing `$execution.resumeUrl`. POST to that resume URL with `{"approved": true, "reviewer": "Dean Office"}` to release the `[ENQ-<id>]` response, verify receipt in the test inbox, and log the final outcome to `outcome_audit_log.jsonl` via `POST /audit-log`.
+

@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import os
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+
+import concurrent.futures
 import re
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, TypedDict
 
 import httpx
@@ -112,34 +118,57 @@ def _classify_domain(enquiry: str, requested_domain: str | None = None) -> str:
     return best_domain if best_score > 0 else "general"
 
 
+def _resolve_container_loopback(url: str) -> str:
+    """Map localhost/127.0.0.1 Ollama URLs to host.docker.internal inside Docker."""
+    if Path("/.dockerenv").exists():
+        return re.sub(
+            r"^(https?://)(?:localhost|127\.0\.0\.1)(?=[:/]|$)",
+            r"\1host.docker.internal",
+            url,
+            flags=re.IGNORECASE,
+        )
+    return url
+
+
 def _build_llm() -> LLM | None:
     """Construct a CrewAI LLM for either an API provider or local Ollama."""
     load_dotenv(override=True)
     provider = os.getenv("LLM_PROVIDER", "openai").strip().lower()
+    timeout_seconds = float(os.getenv("LLM_TIMEOUT_SECONDS", "15"))
 
     if provider == "ollama":
         model_name = os.getenv("OLLAMA_MODEL", "llama3.1").strip()
         if not model_name.startswith("ollama/"):
             model_name = f"ollama/{model_name}"
-        base_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").strip()
-        return LLM(model=model_name, base_url=base_url, temperature=0.2)
+        base_url = _resolve_container_loopback(
+            os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").strip()
+        )
+        return LLM(
+            model=model_name,
+            base_url=base_url,
+            temperature=0.2,
+            timeout=timeout_seconds,
+            max_retries=0,
+        )
 
     api_key = os.getenv("OPENAI_API_KEY", "").strip()
     if not api_key or api_key == "your-openai-api-key-here":
         return None
 
     model_name = os.getenv("OPENAI_MODEL_NAME", "gpt-4o-mini").strip()
-    api_base = os.getenv("OPENAI_API_BASE", "").strip() or None
-    if api_base and "/" not in model_name:
-        model_name = f"openai/{model_name}"
+    api_base_raw = os.getenv("OPENAI_API_BASE", "").strip()
+    api_base = _resolve_container_loopback(api_base_raw) if api_base_raw else None
 
     kwargs: dict[str, Any] = {
         "model": model_name,
         "api_key": api_key,
         "temperature": 0.2,
+        "timeout": timeout_seconds,
+        "max_retries": 0,
     }
     if api_base:
         kwargs["base_url"] = api_base
+        kwargs["custom_openai"] = True
     return LLM(**kwargs)
 
 
@@ -188,7 +217,11 @@ def classify_and_retrieve_node(state: PolicyState) -> dict[str, Any]:
 
 def consult_a2a_specialist_node(state: PolicyState) -> dict[str, Any]:
     """Consult the external A2A specialist service (with local fallback)."""
-    a2a_url = os.getenv("A2A_SERVER_URL", "http://127.0.0.1:9999").rstrip("/")
+    a2a_url = (
+        os.getenv("A2A_SPECIALIST_URL")
+        or os.getenv("A2A_SERVER_URL")
+        or "http://127.0.0.1:9999"
+    ).rstrip("/")
     enquiry_id = state.get("enquiry_id", str(uuid.uuid4()))
     enquiry = state["enquiry"]
     domain = state.get("domain", "general")
@@ -433,17 +466,27 @@ def run_policy_crew_node(state: PolicyState) -> dict[str, Any]:
         verbose=False,
     )
 
+    crew_timeout = float(os.getenv("CREW_TIMEOUT_SECONDS", "25"))
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    future = executor.submit(crew.kickoff)
     try:
-        result = crew.kickoff()
+        result = future.result(timeout=crew_timeout)
         draft = str(result).strip()
         if not draft:
             raise ValueError("CrewAI returned an empty response.")
         mode = "crewai"
         trace.append("run_policy_crew: crewai_completed")
+    except concurrent.futures.TimeoutError:
+        future.cancel()
+        draft = _build_deterministic_draft(state)
+        mode = "deterministic_fallback (TimeoutError)"
+        trace.append(f"run_policy_crew: fallback due to TimeoutError (>{crew_timeout}s)")
     except Exception as exc:
         draft = _build_deterministic_draft(state)
         mode = f"deterministic_fallback ({exc.__class__.__name__})"
         trace.append(f"run_policy_crew: fallback due to {exc.__class__.__name__}: {exc}")
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
     return {
         "crew_execution_mode": mode,

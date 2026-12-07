@@ -21,7 +21,11 @@ load_dotenv()
 
 API_HOST = os.getenv("API_HOST", "127.0.0.1")
 API_PORT = int(os.getenv("API_PORT", "8000"))
-A2A_SERVER_URL = os.getenv("A2A_SERVER_URL", "http://127.0.0.1:9999").rstrip("/")
+A2A_SERVER_URL = (
+    os.getenv("A2A_SPECIALIST_URL")
+    or os.getenv("A2A_SERVER_URL")
+    or "http://127.0.0.1:9999"
+).rstrip("/")
 
 
 class EnquiryRequest(BaseModel):
@@ -33,6 +37,10 @@ class EnquiryRequest(BaseModel):
     )
     student_email: str | None = Field(
         default=None, description="Optional student/test-inbox email address."
+    )
+    send_to_n8n: bool | None = Field(
+        default=None,
+        description="Forward completed enquiry result to N8N_WEBHOOK_URL (defaults to N8N_AUTO_FORWARD env var).",
     )
 
 
@@ -53,6 +61,8 @@ class EnquiryResponse(BaseModel):
     missing_evidence: list[str]
     requires_staff_approval: bool
     escalation_reasons: list[str]
+    n8n_status: str | None = None
+    n8n_webhook_url: str | None = None
     timestamp: str
 
 
@@ -61,6 +71,21 @@ app = FastAPI(
     description="LangGraph + CrewAI + ChromaDB + A2A College Policy Assistant.",
     version="1.0.0",
 )
+
+
+@app.get("/")
+def root() -> dict[str, Any]:
+    """Service overview and available endpoints."""
+    return {
+        "service": "college-policy-assistant-api",
+        "status": "ok",
+        "endpoints": {
+            "health": "GET /health",
+            "run_enquiry": "POST /run-enquiry",
+            "audit_log": "POST /audit-log",
+            "docs": "GET /docs",
+        },
+    }
 
 
 @app.get("/health")
@@ -87,9 +112,27 @@ def health() -> dict[str, Any]:
     }
 
 
+def forward_to_n8n(payload: dict[str, Any]) -> tuple[str, str | None]:
+    """Send the enquiry payload to the configured N8N_WEBHOOK_URL."""
+    load_dotenv(override=True)
+    webhook_url = os.getenv("N8N_WEBHOOK_URL", "").strip()
+    if not webhook_url:
+        return "skipped (N8N_WEBHOOK_URL not configured)", None
+
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            resp = client.post(webhook_url, json=payload)
+            if 200 <= resp.status_code < 300:
+                return f"sent (HTTP {resp.status_code})", webhook_url
+            return f"http_{resp.status_code}: {resp.text[:160]}", webhook_url
+    except Exception as exc:
+        return f"error ({exc.__class__.__name__}: {exc})", webhook_url
+
+
 @app.post("/run-enquiry", response_model=EnquiryResponse)
 def run_enquiry(request: EnquiryRequest) -> EnquiryResponse:
     """Run a student policy enquiry through RAG, A2A specialist, and CrewAI."""
+    load_dotenv(override=True)
     domain_hint = None
     if request.domain and request.domain.lower().strip() not in ("", "auto", "general"):
         domain_hint = request.domain.lower().strip()
@@ -100,25 +143,40 @@ def run_enquiry(request: EnquiryRequest) -> EnquiryResponse:
         requested_domain=domain_hint,
     )
 
-    return EnquiryResponse(
-        enquiry_id=state["enquiry_id"],
-        tracking_token=state["tracking_token"],
-        enquiry=state["enquiry"],
-        domain=state.get("domain", "general"),
-        routing_status=state.get("routing_status", "unknown"),
-        routing_trace=state.get("routing_trace", []),
-        a2a_status=state.get("a2a_status", "unknown"),
-        crew_execution_mode=state.get("crew_execution_mode", "unknown"),
-        answer=state.get("final_answer", ""),
-        citations=state.get("citations", []),
-        conflicts=state.get("conflicts", []),
-        effective_date_discrepancies=state.get("effective_date_discrepancies", []),
-        exceptional_cases=state.get("exceptional_cases", []),
-        missing_evidence=state.get("missing_evidence", []),
-        requires_staff_approval=bool(state.get("requires_staff_approval", False)),
-        escalation_reasons=state.get("escalation_reasons", []),
-        timestamp=state.get("timestamp", datetime.now(timezone.utc).isoformat()),
-    )
+    response_data: dict[str, Any] = {
+        "enquiry_id": state["enquiry_id"],
+        "tracking_token": state["tracking_token"],
+        "enquiry": state["enquiry"],
+        "student_id": request.student_id,
+        "student_email": request.student_email or os.getenv("TEST_INBOX_EMAIL", "student.test@college.edu"),
+        "staff_reviewer_email": os.getenv("STAFF_REVIEWER_EMAIL", "dean.office@college.edu"),
+        "domain": state.get("domain", "general"),
+        "routing_status": state.get("routing_status", "unknown"),
+        "routing_trace": list(state.get("routing_trace", [])),
+        "a2a_status": state.get("a2a_status", "unknown"),
+        "crew_execution_mode": state.get("crew_execution_mode", "unknown"),
+        "answer": state.get("final_answer", ""),
+        "citations": state.get("citations", []),
+        "conflicts": state.get("conflicts", []),
+        "effective_date_discrepancies": state.get("effective_date_discrepancies", []),
+        "exceptional_cases": state.get("exceptional_cases", []),
+        "missing_evidence": state.get("missing_evidence", []),
+        "requires_staff_approval": bool(state.get("requires_staff_approval", False)),
+        "escalation_reasons": state.get("escalation_reasons", []),
+        "timestamp": state.get("timestamp", datetime.now(timezone.utc).isoformat()),
+    }
+
+    auto_forward = os.getenv("N8N_AUTO_FORWARD", "false").strip().lower() in ("1", "true", "yes")
+    should_forward = auto_forward if request.send_to_n8n is None else request.send_to_n8n
+    if should_forward:
+        n8n_status, n8n_url = forward_to_n8n(response_data)
+        response_data["routing_trace"].append(f"n8n_forward: {n8n_status}")
+    else:
+        n8n_status, n8n_url = "not_requested", os.getenv("N8N_WEBHOOK_URL", "").strip() or None
+
+    response_data["n8n_status"] = n8n_status
+    response_data["n8n_webhook_url"] = n8n_url
+    return EnquiryResponse(**response_data)
 
 
 @app.post("/audit-log")

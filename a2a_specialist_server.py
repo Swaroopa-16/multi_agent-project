@@ -358,7 +358,11 @@ def health() -> dict[str, Any]:
 @app.get("/.well-known/agent.json")
 def agent_card() -> dict[str, Any]:
     """Standard A2A Agent Card metadata endpoint."""
-    base_url = os.getenv("A2A_SERVER_URL", f"http://{A2A_HOST}:{A2A_PORT}")
+    base_url = (
+        os.getenv("A2A_SPECIALIST_URL")
+        or os.getenv("A2A_SERVER_URL")
+        or f"http://{A2A_HOST}:{A2A_PORT}"
+    )
     return {
         "name": "College Policy Conflict & Exception Specialist",
         "description": (

@@ -10,13 +10,15 @@ import gradio as gr
 import httpx
 from dotenv import load_dotenv
 
+from api_server import forward_to_n8n
 from workflow import run_policy_enquiry
 
 load_dotenv()
 
 API_SERVER_URL = os.getenv("API_SERVER_URL", "http://127.0.0.1:8000").rstrip("/")
-GRADIO_HOST = os.getenv("GRADIO_HOST", "127.0.0.1")
+GRADIO_HOST = os.getenv("GRADIO_HOST", "0.0.0.0")
 GRADIO_PORT = int(os.getenv("GRADIO_PORT", "7860"))
+DEFAULT_STUDENT_EMAIL = os.getenv("TEST_INBOX_EMAIL", "student.test@college.edu")
 
 SAMPLE_ENQUIRIES = [
     [
@@ -42,11 +44,59 @@ SAMPLE_ENQUIRIES = [
 ]
 
 
+def _run_direct_workflow(
+    enquiry: str,
+    domain_hint: str | None,
+    student_id: str,
+    resolved_email: str,
+    send_to_n8n: bool,
+) -> dict[str, Any]:
+    """Run the local LangGraph/CrewAI workflow directly and optionally forward to n8n."""
+    state = run_policy_enquiry(
+        enquiry=enquiry.strip(),
+        student_id=student_id.strip() or None,
+        requested_domain=domain_hint,
+    )
+    result: dict[str, Any] = {
+        "enquiry_id": state.get("enquiry_id"),
+        "tracking_token": state.get("tracking_token"),
+        "enquiry": state.get("enquiry"),
+        "student_id": student_id.strip() or None,
+        "student_email": resolved_email,
+        "staff_reviewer_email": os.getenv("STAFF_REVIEWER_EMAIL", "dean.office@college.edu"),
+        "domain": state.get("domain"),
+        "routing_status": state.get("routing_status"),
+        "routing_trace": list(state.get("routing_trace", [])),
+        "a2a_status": state.get("a2a_status"),
+        "crew_execution_mode": state.get("crew_execution_mode"),
+        "answer": state.get("final_answer", ""),
+        "citations": state.get("citations", []),
+        "conflicts": state.get("conflicts", []),
+        "effective_date_discrepancies": state.get("effective_date_discrepancies", []),
+        "exceptional_cases": state.get("exceptional_cases", []),
+        "missing_evidence": state.get("missing_evidence", []),
+        "requires_staff_approval": state.get("requires_staff_approval", False),
+        "escalation_reasons": state.get("escalation_reasons", []),
+        "timestamp": state.get("timestamp"),
+    }
+    if send_to_n8n:
+        n8n_status, n8n_url = forward_to_n8n(result)
+        result["n8n_status"] = n8n_status
+        result["n8n_webhook_url"] = n8n_url
+        result["routing_trace"].append(f"n8n_forward: {n8n_status}")
+    else:
+        result["n8n_status"] = "not_requested"
+        result["n8n_webhook_url"] = os.getenv("N8N_WEBHOOK_URL", "").strip() or None
+    return result
+
+
 def _execute_enquiry(
     enquiry: str,
     domain: str,
     student_id: str,
+    student_email: str,
     use_api_server: bool,
+    send_to_n8n: bool,
 ) -> tuple[str, str, str, str, str, str]:
     if not enquiry or not enquiry.strip():
         return (
@@ -59,68 +109,52 @@ def _execute_enquiry(
         )
 
     domain_hint = None if domain in ("auto", "", None) else domain
+    resolved_email = (student_email or "").strip() or DEFAULT_STUDENT_EMAIL
     result: dict[str, Any]
     source_note = "Direct Workflow"
 
     if use_api_server:
         try:
-            with httpx.Client(timeout=90.0) as client:
+            with httpx.Client(timeout=120.0) as client:
                 resp = client.post(
                     f"{API_SERVER_URL}/run-enquiry",
                     json={
                         "enquiry": enquiry.strip(),
                         "student_id": student_id.strip() or None,
                         "domain": domain_hint,
+                        "student_email": resolved_email,
+                        "send_to_n8n": send_to_n8n,
                     },
                 )
                 resp.raise_for_status()
                 result = resp.json()
                 source_note = f"FastAPI ({API_SERVER_URL})"
-        except Exception as exc:
-            state = run_policy_enquiry(
-                enquiry=enquiry.strip(),
-                student_id=student_id.strip() or None,
-                requested_domain=domain_hint,
+        except httpx.ConnectError as exc:
+            result = _run_direct_workflow(
+                enquiry=enquiry,
+                domain_hint=domain_hint,
+                student_id=student_id,
+                resolved_email=resolved_email,
+                send_to_n8n=send_to_n8n,
             )
-            result = {
-                "tracking_token": state.get("tracking_token"),
-                "domain": state.get("domain"),
-                "routing_status": state.get("routing_status"),
-                "routing_trace": state.get("routing_trace", []),
-                "a2a_status": state.get("a2a_status"),
-                "crew_execution_mode": state.get("crew_execution_mode"),
-                "answer": state.get("final_answer", ""),
-                "citations": state.get("citations", []),
-                "conflicts": state.get("conflicts", []),
-                "effective_date_discrepancies": state.get("effective_date_discrepancies", []),
-                "exceptional_cases": state.get("exceptional_cases", []),
-                "missing_evidence": state.get("missing_evidence", []),
-                "requires_staff_approval": state.get("requires_staff_approval", False),
-                "escalation_reasons": state.get("escalation_reasons", []),
-            }
             source_note = f"Direct Workflow Fallback (API unreachable: {exc.__class__.__name__})"
+        except Exception as exc:
+            return (
+                f"API request failed ({exc.__class__.__name__}): {exc}",
+                f"- **Execution Source:** `FastAPI ({API_SERVER_URL})`\n- **Error:** `{exc}`",
+                "[]",
+                "{}",
+                "[]",
+                "Check FastAPI server logs or uncheck 'Route via FastAPI server'.",
+            )
     else:
-        state = run_policy_enquiry(
-            enquiry=enquiry.strip(),
-            student_id=student_id.strip() or None,
-            requested_domain=domain_hint,
+        result = _run_direct_workflow(
+            enquiry=enquiry,
+            domain_hint=domain_hint,
+            student_id=student_id,
+            resolved_email=resolved_email,
+            send_to_n8n=send_to_n8n,
         )
-        result = {
-            "tracking_token": state.get("tracking_token"),
-            "domain": state.get("domain"),
-            "routing_status": state.get("routing_status"),
-            "routing_trace": state.get("routing_trace", []),
-            "a2a_status": state.get("a2a_status"),
-            "crew_execution_mode": state.get("crew_execution_mode"),
-            "answer": state.get("final_answer", ""),
-            "citations": state.get("citations", []),
-            "conflicts": state.get("conflicts", []),
-            "effective_date_discrepancies": state.get("effective_date_discrepancies", []),
-            "exceptional_cases": state.get("exceptional_cases", []),
-            "missing_evidence": state.get("missing_evidence", []),
-            "requires_staff_approval": state.get("requires_staff_approval", False),
-            "escalation_reasons": state.get("escalation_reasons", []),
-        }
 
     routing_md = "\n".join(
         [
@@ -130,6 +164,8 @@ def _execute_enquiry(
             f"- **Routing Status:** `{result.get('routing_status', 'unknown')}`",
             f"- **A2A Specialist:** `{result.get('a2a_status', 'unknown')}`",
             f"- **Crew Mode:** `{result.get('crew_execution_mode', 'unknown')}`",
+            f"- **n8n Webhook Status:** `{result.get('n8n_status', 'not_requested')}`",
+            f"- **n8n Target URL:** `{result.get('n8n_webhook_url') or 'Not configured'}`",
             "",
             "**Trace:**",
             *[f"1. `{step}`" for step in result.get("routing_trace", [])],
@@ -185,8 +221,16 @@ def build_ui() -> gr.Blocks:
                     label="Student ID (Optional)",
                     placeholder="STU-2025-101",
                 )
+                student_email_input = gr.Textbox(
+                    label="Student Email (for n8n test inbox)",
+                    value=DEFAULT_STUDENT_EMAIL,
+                )
                 use_api_checkbox = gr.Checkbox(
                     label="Route via FastAPI server (port 8000)",
+                    value=True,
+                )
+                send_to_n8n_checkbox = gr.Checkbox(
+                    label="Forward result to n8n webhook (N8N_WEBHOOK_URL)",
                     value=True,
                 )
                 submit_btn = gr.Button("Run Policy Enquiry", variant="primary")
@@ -217,7 +261,14 @@ def build_ui() -> gr.Blocks:
 
         submit_btn.click(
             fn=_execute_enquiry,
-            inputs=[enquiry_input, domain_input, student_id_input, use_api_checkbox],
+            inputs=[
+                enquiry_input,
+                domain_input,
+                student_id_input,
+                student_email_input,
+                use_api_checkbox,
+                send_to_n8n_checkbox,
+            ],
             outputs=[
                 answer_output,
                 routing_output,
